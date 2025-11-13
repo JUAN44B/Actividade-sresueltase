@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plan de Producción - Carga Masiva (PDF / CSV)</title>
+
+  <!-- pdf.js para leer PDFs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+
+  <style>
+    :root {
+      --blue: #2074b8;
+      --light-blue: #d9edf7;
+      --cell-border: #1b3b4f;
+      --grid-bg: #eef6fb;
+      --yellow: #ffd54d;
+      --side-orange: #ffb74d;
+      --side-gray: #9e9e9e;
+      --total-blue: #2b7bbf;
+    }
+    body { font-family: "Arial", sans-serif; margin: 14px; background: #fafcff; color: #111; }
+    h1 { font-size: 18px; margin: 0 0 12px 0; }
+    .controls { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+    input[type=file] { padding: 6px; }
+    button { background: var(--blue); color: #fff; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+    button.secondary { background: #666; }
+    button:active { transform: translateY(1px); }
+
+    .board { overflow: auto; border: 1px solid #999; padding: 8px; background: white; box-shadow: 0 2px 4px rgba(30,30,30,0.06); }
+    table.plan { border-collapse: collapse; margin: 6px 0; width: 1300px; table-layout: fixed; }
+    table.plan th, table.plan td { border: 1px solid var(--cell-border); padding: 4px; font-size: 10px; vertical-align: middle; text-align: center; }
+    table.plan thead th { background: var(--light-blue); font-weight: 600; color: #083048; border: 2px solid var(--cell-border); }
+    .sidecell { width: 28px; background: var(--side-gray); color: #fff; font-weight: 700; }
+    .side-orange { background: var(--side-orange); }
+    .col-total { background: var(--total-blue); color: white; font-weight: 700; width: 56px; }
+    .active { background: var(--yellow); }
+    .op { font-size: 10px; color: #082234; text-transform: uppercase; }
+    .idfield { font-weight: 700; font-size: 11px; }
+    tfoot td { background: #f3f3f3; font-weight: 700; font-size: 12px; }
+    .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 12px; }
+    .meta { display: flex; gap: 18px; align-items: center; }
+    .meta .pill { background: #fff; border: 1px solid #ddd; padding: 6px 8px; border-radius: 6px; }
+    @media (max-width: 1100px) {
+      table.plan { width: 100%; font-size: 9px; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Plan de Producción — Carga Masiva (PDF / CSV)</h1>
+
+  <div class="controls">
+    <input id="files" type="file" accept=".pdf,.csv" multiple>
+    <button onclick="handleFiles()">Cargar y Procesar</button>
+    <button class="secondary" onclick="clearData()">Limpiar datos</button>
+    <button onclick="exportCSV()">Exportar tabla a CSV</button>
+    <button onclick="window.print()">Imprimir / Guardar PDF</button>
+  </div>
+
+  <div id="message" style="margin-bottom:8px;color:#333;font-size:13px"></div>
+
+  <div class="board" id="board"></div>
+
+  <div class="footer">
+    <div class="meta">
+      <div class="pill">Fecha: <span id="fecha">12/11/2025</span></div>
+      <div class="pill">PP: <span id="pp">-</span></div>
+      <div class="pill">TOTAL HRS PROGRAMADAS: <span id="totalHrs">0</span></div>
+    </div>
+    <div style="font-size:11px;color:#666">17-08/IV-A</div>
+  </div>
+
+  <script>
+    // Configuración del rango de horas (08:00 a.m. a 06:00 p.m.)
+    const HORA_INI = 8; // 08:00 a.m.
+    const HORA_FIN = 19; // hasta 19:00 (no inclusivo, muestra 08:00-18:00)
+    const HOURS = Array.from({ length: HORA_FIN - HORA_INI }, (_, i) => {
+      const h = HORA_INI + i;
+      const period = h < 12 ? 'a.m.' : 'p.m.';
+      const hour = h > 12 ? h - 12 : h;
+      return `${String(hour).padStart(2, '0')}:00 ${period}`;
+    }).slice(0, 11); // Limitar a 11 horas (08:00 a.m. - 06:00 p.m.)
+
+    let schedule = []; // Almacena filas: {id, operation, start, end, hours}
+
+    // Mostrar fecha actual
+    document.getElementById('fecha').innerText = new Date().toLocaleDateString('es-ES');
+
+    // Cargar datos desde localStorage al iniciar
+    window.onload = () => {
+      const saved = localStorage.getItem('prodSchedule');
+      if (saved) {
+        schedule = JSON.parse(saved);
+        renderTable();
+        showMessage('Datos cargados desde localStorage.');
+      }
+    };
+
+    // Mostrar mensajes al usuario
+    function showMessage(txt, color = '#333') {
+      const m = document.getElementById('message');
+      m.innerText = txt;
+      m.style.color = color;
+    }
+
+    // Procesar archivos subidos
+    async function handleFiles() {
+      const input = document.getElementById('files');
+      const files = Array.from(input.files);
+      if (!files.length) return showMessage('Selecciona uno o más archivos PDF/CSV.', 'red');
+
+      showMessage('Procesando archivos...');
+      for (const f of files) {
+        try {
+          if (f.name.toLowerCase().endsWith('.pdf')) {
+            const text = await readPdfText(f);
+            parseText(text);
+          } else {
+            const t = await f.text();
+            if (f.name.toLowerCase().endsWith('.csv')) parseCSVText(t);
+            else parseText(t); // Intentar parsear como texto plano
+          }
+        } catch (err) {
+          console.error('Error procesando archivo', f.name, err);
+          showMessage('Error procesando ' + f.name, 'red');
+        }
+      }
+
+      // Deduplicar y guardar
+      schedule = dedupe(schedule);
+      localStorage.setItem('prodSchedule', JSON.stringify(schedule));
+      renderTable();
+      showMessage('Procesamiento completado. ' + schedule.length + ' registros.', 'green');
+    }
+
+    // Leer texto de PDF con pdf.js
+    async function readPdfText(file) {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      let fullText = '';
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const content = await page.getTextContent();
+        const text = content.items.map(it => it.str).join(' ');
+        fullText += text + '\n';
+      }
+      return fullText;
+    }
+
+    // Parsear texto de CSV
+    function parseCSVText(text) {
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      for (const line of lines) {
+        const parts = line.split(',');
+        if (parts.length >= 5) {
+          const id = parts[0].trim();
+          const op = parts[1].trim().toUpperCase();
+          const start = normalizeTime(parts[2].trim());
+          const end = normalizeTime(parts[3].trim());
+          const hrs = Number(parts[4].trim()) || estimateHours(start, end);
+          schedule.push({ id, operation: op, start, end, hours: hrs });
+        } else {
+          parseText(line); // Intentar parsear como texto plano
+        }
+      }
+    }
+
+    // Parsear texto buscando patrones: ID | Operación | Inicio | Fin | Horas
+    function parseText(text) {
+      if (!text || !text.length) return;
+      const t = text.replace(/[\r\n]+/g, ' ').replace(/–/g, '-').replace(/\s{2,}/g, ' ');
+      const regex = /(\d{5})\s+([A-ZÁÉÍÓÚÑ\s]{2,20})\s+(\d{1,2}:\d{2}\s+[ap]\.?m\.?)\s+(\d{1,2}:\d{2}\s+[ap]\.?m\.?)\s+((?:\d+)(?:[.,]\d+)?)/g;
+      let m;
+      let found = false;
+      while ((m = regex.exec(t)) !== null) {
+        found = true;
+        const id = m[1].trim();
+        const op = m[2].trim().toUpperCase();
+        const start = normalizeTime(m[3].trim());
+        const end = normalizeTime(m[4].trim());
+        const hrs = Number(String(m[5]).replace(',', '.')) || estimateHours(start, end);
+        schedule.push({ id, operation: op, start, end, hours: hrs });
+      }
+      if (!found) {
+        const tokens = t.split(' ');
+        for (let i = 0; i < tokens.length - 4; i++) {
+          if (/^\d{5}$/.test(tokens[i]) && /^\d{1,2}:\d{2}\s+[ap]\.?m\.?$/.test(tokens[i + 2]) && /^\d{1,2}:\d{2}\s+[ap]\.?m\.?$/.test(tokens[i + 3])) {
+            const id = tokens[i];
+            const op = tokens.slice(i + 1, i + 2).join(' ').toUpperCase();
+            const start = normalizeTime(tokens[i + 2]);
+            const end = normalizeTime(tokens[i + 3]);
+            const hrs = estimateHours(start, end);
+            schedule.push({ id, operation: op, start, end, hours: hrs });
+          }
+        }
+      }
+    }
+
+    // Normalizar tiempos a formato "hh:mm a.m./p.m."
+    function normalizeTime(t) {
+      if (!t) return '00:00';
+      let s = t.replace(/[ap]\.?m\.?/ig, '').trim().split(':');
+      let hh = Number(s[0]);
+      let mm = s[1] ? s[1].padStart(2, '0').slice(0, 2) : '00';
+      let period = hh >= 12 ? 'p.m.' : 'a.m.';
+      hh = hh > 12 ? hh - 12 : hh === 0 ? 12 : hh;
+      return `${String(hh).padStart(2, '0')}:${mm} ${period}`;
+    }
+
+    // Estimar horas entre inicio y fin
+    function estimateHours(s, e) {
+      const toMin = x => {
+        const [time, period] = x.split(' ');
+        let [hh, mm] = time.split(':').map(Number);
+        hh = period.toLowerCase().includes('p.m.') && hh !== 12 ? hh + 12 : hh === 12 && period.toLowerCase().includes('a.m.') ? 0 : hh;
+        return hh * 60 + (mm || 0);
+      };
+      const diff = Math.max(0, toMin(e) - toMin(s));
+      return Math.round((diff / 60) * 100) / 100;
+    }
+
+    // Eliminar duplicados
+    function dedupe(arr) {
+      const map = {};
+      const out = [];
+      for (const r of arr) {
+        const key = `${r.id}||${r.start}||${r.end}||${(r.operation || '').slice(0, 30)}`;
+        if (!map[key]) { map[key] = 1; out.push(r); }
+      }
+      return out;
+    }
+
+    // Renderizar tabla
+    function renderTable() {
+      const board = document.getElementById('board');
+      if (!schedule.length) {
+        board.innerHTML = '<div style="padding:12px;color:#555">No hay datos para mostrar.</div>';
+        return;
+      }
+
+      schedule.sort((a, b) => Number(a.id) - Number(b.id));
+      let html = '<table class="plan"><thead><tr>';
+      html += '<th class="sidecell"></th>';
+      html += '<th style="min-width:58px">ID</th>';
+      html += '<th style="min-width:200px">OPERACIÓN</th>';
+      html += '<th style="min-width:48px">INI</th>';
+      html += '<th style="min-width:48px">FIN</th>';
+      html += '<th style="min-width:40px">HRS</th>';
+      for (const h of HOURS) html += `<th style="min-width:36px">${h}</th>`;
+      html += '<th class="col-total">PROGRAMADO</th>';
+      html += '</tr></thead><tbody>';
+
+      let grandTotal = 0;
+      for (let i = 0; i < schedule.length; i++) {
+        const r = schedule[i];
+        const leftClass = (i % 8 === 0) ? 'side-orange' : 'sidecell';
+        html += `<tr>`;
+        html += `<td class="${leftClass}"></td>`;
+        html += `<td class="idfield">${escapeHtml(r.id || '')}</td>`;
+        html += `<td class="op">${escapeHtml(r.operation || '').substr(0, 20)}</td>`;
+        html += `<td>${r.start || ''}</td>`;
+        html += `<td>${r.end || ''}</td>`;
+        const hrs = Number(r.hours) || estimateHours(r.start || '00:00', r.end || '00:00');
+        grandTotal += hrs;
+        html += `<td>${hrs}</td>`;
+
+        for (const hh of HOURS) {
+          const active = isHourActive(r.start, r.end, hh);
+          html += `<td class="${active ? 'active' : ''}"></td>`;
+        }
+
+        html += `<td class="col-total">${hrs}</td>`;
+        html += `</tr>`;
+      }
+
+      html += '</tbody><tfoot><tr>';
+      html += '<td></td><td></td><td style="text-align:left;padding-left:8px">TOTAL HRS PROGRAMADAS</td><td></td><td></td><td id="sumCell">' + round2(grandTotal) + '</td>';
+      const perHour = HOURS.map(h => schedule.reduce((acc, r) => acc + (isHourActive(r.start, r.end, h) ? 1 : 0), 0));
+      for (const v of perHour) html += `<td>${v}</td>`;
+      html += `<td class="col-total">${round2(grandTotal)}</td>`;
+      html += '</tr></tfoot></table>';
+
+      board.innerHTML = html;
+      document.getElementById('totalHrs').innerText = round2(grandTotal);
+      document.getElementById('pp').innerText = '-';
+    }
+
+    // Redondear a 2 decimales
+    function round2(n) { return Math.round(n * 100) / 100; }
+
+    // Comprobar si una hora está en el rango
+    function isHourActive(start, end, hour) {
+      if (!start || !end) return false;
+      const toMin = t => {
+        const [time, period] = t.split(' ');
+        let [hh, mm] = time.split(':').map(Number);
+        hh = period.toLowerCase().includes('p.m.') && hh !== 12 ? hh + 12 : hh === 12 && period.toLowerCase().includes('a.m.') ? 0 : hh;
+        return hh * 60 + (mm || 0);
+      };
+      const s = toMin(normalizeTime(start));
+      const e = toMin(normalizeTime(end));
+      const hStart = toMin(hour);
+      const hEnd = hStart + 60;
+      return Math.max(s, hStart) < Math.min(e, hEnd);
+    }
+
+    // Exportar a CSV
+    function exportCSV() {
+      if (!schedule.length) { showMessage('No hay datos para exportar.', 'red'); return; }
+      let csv = 'id,operation,start,end,hours\n';
+      for (const r of schedule) {
+        csv += `"${r.id}","${r.operation.replace(/"/g, '""')}","${r.start}","${r.end}",${r.hours}\n`;
+      }
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'plan_produccion_export.csv'; document.body.appendChild(a); a.click();
+      URL.revokeObjectURL(url); a.remove();
+    }
+
+    // Limpiar datos
+    function clearData() {
+      if (!confirm('¿Borrar todos los datos y localStorage?')) return;
+      schedule = [];
+      localStorage.removeItem('prodSchedule');
+      renderTable();
+      showMessage('Datos eliminados.');
+    }
+
+    // Escapar HTML
+    function escapeHtml(s) { return (s + '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+  </script>
+</body>
+</html>
